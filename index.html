@@ -249,7 +249,10 @@
       </div>
 
       <div class="flex items-center gap-1.5">
-        <button id="btnUndoMask" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-700">실행 취소</button>
+        <button id="btnUndoMask" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-700 disabled:opacity-40 flex items-center gap-1" disabled>
+          <i data-lucide="undo-2" class="w-3.5 h-3.5"></i>
+          <span>실행 취소</span>
+        </button>
         <button id="btnDeleteSelected" class="hidden px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">선택 삭제</button>
         <button id="btnClearPageMasks" class="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-600">현재 페이지 삭제</button>
       </div>
@@ -496,6 +499,24 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL 5: DELETE FILE CONFIRM ==================== -->
+  <div id="deleteFileModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 p-4">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+        <h3 class="text-sm font-bold text-slate-900">파일 삭제 확인</h3>
+        <button id="btnCloseDeleteModal" class="p-1 rounded-lg text-slate-400 hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <div class="p-5 space-y-2">
+        <p class="text-sm text-slate-700"><strong id="deleteTargetName" class="text-slate-900"></strong> 파일을 서재에서 삭제하시겠습니까?</p>
+        <p class="text-xs text-slate-500">이 파일에 만든 마스크와 정답률·망각곡선 기록도 함께 삭제됩니다. (Google Drive 원본 파일은 삭제되지 않습니다.)</p>
+      </div>
+      <div class="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+        <button id="btnCancelDeleteFile" class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100">취소</button>
+        <button id="btnConfirmDeleteFile" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">삭제하기</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast -->
   <div id="toast" class="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold shadow-xl opacity-0 pointer-events-none transition-opacity duration-200"></div>
 
@@ -506,6 +527,7 @@
 
     const STORAGE_KEY = 'maskit_curve_v3';
     const DEFAULT_FOLDER_ID = '1owZoE-_Sil_gd3-POTt3i8ckoKjsSqdz';
+    const DEFAULT_API_KEY = 'AIzaSyDyvMR7q7YAR9Zv0EsIOViWr7QiVpjmPCU';
     const DAY_MS = 24 * 60 * 60 * 1000;
     const MIN_MS = 60 * 1000;
 
@@ -593,7 +615,7 @@
       return {
         simOffsetDays: 0,
         driveFolderId: DEFAULT_FOLDER_ID,
-        driveApiKey: '',
+        driveApiKey: DEFAULT_API_KEY,
         driveClientId: '',
         settings: { algoMode: 'fsrs', targetRetention: 0.90, customSteps: [1, 3, 7, 14, 30] },
         docs: SAMPLE_DOCS.map(d => ({ id: d.id, title: d.title, type: d.type, numPages: d.numPages, source: '예시 자료' })),
@@ -622,6 +644,22 @@
     let showBadges = true;
     let globalEyeMode = 'opaque'; // 'opaque' | 'peek' | 'hidden'
     let drawerFilter = 'all';
+    const undoStack = []; // snapshots of current document masks
+    const MAX_UNDO = 30;
+    let pendingDeleteDocId = null;
+
+    function pushUndoSnapshot() {
+      if (!activeDocId) return;
+      const snap = JSON.parse(JSON.stringify(state.masks));
+      undoStack.push({ docId: activeDocId, page: currentPage, masks: snap });
+      if (undoStack.length > MAX_UNDO) undoStack.shift();
+      updateUndoButtonUI();
+    }
+
+    function updateUndoButtonUI() {
+      const btn = document.getElementById('btnUndoMask');
+      if (btn) btn.disabled = undoStack.length === 0;
+    }
 
     // Active study session
     let session = { method: 'browse', range: 'all', maxAcc: 100, queue: [], index: 0, revealed: false };
@@ -636,6 +674,7 @@
           const parsed = JSON.parse(raw);
           if (parsed && Array.isArray(parsed.docs) && Array.isArray(parsed.masks)) {
             if (!parsed.driveFolderId) parsed.driveFolderId = DEFAULT_FOLDER_ID;
+            if (!parsed.driveApiKey) parsed.driveApiKey = DEFAULT_API_KEY;
             return parsed;
           }
         }
@@ -739,7 +778,12 @@
               <div class="w-9 h-9 rounded-xl ${isDrive ? 'bg-emerald-100 text-emerald-700' : 'bg-indigo-100 text-indigo-700'} flex items-center justify-center shrink-0">
                 <i data-lucide="file-text" class="w-5 h-5"></i>
               </div>
-              ${dueCnt > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[11px] font-bold">복습 ${dueCnt}</span>` : `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[11px] font-bold">완료</span>`}
+              <div class="flex items-center gap-1.5">
+                ${dueCnt > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[11px] font-bold">복습 ${dueCnt}</span>` : `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[11px] font-bold">완료</span>`}
+                <button class="btn-delete-doc p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" data-doc-id="${doc.id}" title="파일 삭제" aria-label="파일 삭제">
+                  <i data-lucide="trash-2" class="w-4 h-4"></i>
+                </button>
+              </div>
             </div>
             <div class="text-sm font-bold text-slate-900 line-clamp-2 pt-1">${doc.title}</div>
             <div class="text-[11px] text-slate-500">${doc.source || 'PDF'} · ${doc.numPages || 1}페이지</div>
@@ -749,6 +793,13 @@
             <span class="font-bold ${avg !== null && avg <= 70 ? 'text-amber-600' : 'text-indigo-600'}">정답률 ${avg !== null ? avg + '%' : '-'}</span>
           </div>
         `;
+        card.querySelector('.btn-delete-doc').addEventListener('click', (e) => {
+          e.stopPropagation();
+          pendingDeleteDocId = doc.id;
+          document.getElementById('deleteTargetName').textContent = doc.title;
+          document.getElementById('deleteFileModal').classList.remove('hidden');
+          document.getElementById('deleteFileModal').classList.add('flex');
+        });
         card.addEventListener('click', () => openDocument(doc.id, 'browse'));
         grid.appendChild(card);
       });
@@ -1142,6 +1193,7 @@
           color: selectedColor, attempts: 0, correct: 0, lapses: 0,
           stability: 1.0, difficulty: 5.0, stepIndex: 0, dueAt: nowMs()
         };
+        pushUndoSnapshot();
         state.masks.push(m);
         selectedMaskId = m.id;
         saveState();
@@ -1466,23 +1518,73 @@
       s.classList.add('ring-2', 'ring-offset-1', 'ring-indigo-600');
       if (selectedMaskId) {
         const m = state.masks.find(x => x.id === selectedMaskId);
-        if (m) { m.color = selectedColor; saveState(); renderMasks(); }
+        if (m && m.color !== selectedColor) { pushUndoSnapshot(); m.color = selectedColor; saveState(); renderMasks(); }
       }
     }));
     document.getElementById('btnUndoMask').addEventListener('click', () => {
-      const idx = [...state.masks].reverse().findIndex(m => m.docId === activeDocId && m.page === currentPage);
-      if (idx >= 0) { state.masks.splice(state.masks.length - 1 - idx, 1); saveState(); renderMasks(); renderMaskDrawer(); showToast('마지막 마스크를 취소했습니다.'); }
+      if (!undoStack.length) {
+        showToast('취소할 마스킹 작업이 없습니다.');
+        return;
+      }
+      const prev = undoStack.pop();
+      state.masks = prev.masks;
+      selectedMaskId = null;
+      updateUndoButtonUI();
+      saveState();
+      updateEditUI();
+      renderMasks();
+      renderMaskDrawer();
+      showToast('이전 마스킹 상태로 되돌렸습니다.');
     });
     document.getElementById('btnDeleteSelected').addEventListener('click', () => {
       if (!selectedMaskId) return;
+      pushUndoSnapshot();
       state.masks = state.masks.filter(m => m.id !== selectedMaskId);
       selectedMaskId = null;
       saveState(); updateEditUI(); renderMasks(); renderMaskDrawer();
+      showToast('선택한 마스크를 삭제했습니다. (실행 취소 가능)');
     });
     document.getElementById('btnClearPageMasks').addEventListener('click', () => {
+      const pageHas = state.masks.some(m => m.docId === activeDocId && m.page === currentPage);
+      if (!pageHas) { showToast('삭제할 마스크가 없습니다.'); return; }
+      pushUndoSnapshot();
       state.masks = state.masks.filter(m => !(m.docId === activeDocId && m.page === currentPage));
       selectedMaskId = null;
-      saveState(); updateEditUI(); renderMasks(); renderMaskDrawer(); showToast('현재 페이지 마스크를 모두 삭제했습니다.');
+      saveState(); updateEditUI(); renderMasks(); renderMaskDrawer();
+      showToast('현재 페이지 마스크를 모두 삭제했습니다. (실행 취소 가능)');
+    });
+
+    // Delete file modal actions
+    function closeDeleteFileModal() {
+      pendingDeleteDocId = null;
+      document.getElementById('deleteFileModal').classList.add('hidden');
+      document.getElementById('deleteFileModal').classList.remove('flex');
+    }
+    document.getElementById('btnCloseDeleteModal').addEventListener('click', closeDeleteFileModal);
+    document.getElementById('btnCancelDeleteFile').addEventListener('click', closeDeleteFileModal);
+    document.getElementById('btnConfirmDeleteFile').addEventListener('click', () => {
+      if (!pendingDeleteDocId) return;
+      const target = getDoc(pendingDeleteDocId);
+      state.docs = state.docs.filter(d => d.id !== pendingDeleteDocId);
+      state.masks = state.masks.filter(m => m.docId !== pendingDeleteDocId);
+      binaryCache.delete(pendingDeleteDocId);
+      if (activeDocId === pendingDeleteDocId) {
+        activeDocId = null;
+        if (currentView === 'viewer') backToLibrary();
+      }
+      saveState();
+      closeDeleteFileModal();
+      renderLibrary();
+      showToast(`'${target ? target.title : '파일'}'이 삭제되었습니다.`);
+    });
+
+    // Keyboard shortcut: Ctrl+Z / Cmd+Z for masking Undo
+    window.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && currentView === 'viewer' && isEditMode) {
+        if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+        e.preventDefault();
+        document.getElementById('btnUndoMask').click();
+      }
     });
 
     // Bottom Dock actions
@@ -1650,6 +1752,7 @@
       r.readAsDataURL(f); e.target.value = '';
     });
     document.getElementById('btnApplyScanMasks').addEventListener('click', () => {
+      if (scanBoxes.length) pushUndoSnapshot();
       scanBoxes.forEach((b, i) => {
         state.masks.push({
           id: 'scan-' + Date.now().toString(36) + i, docId: activeDocId, page: currentPage,
@@ -1669,8 +1772,41 @@
       document.body.appendChild(a); a.click(); a.remove();
     });
 
+    // Auto-read ?key=API_KEY (and optional ?folder=FOLDER_ID) from URL, save to localStorage, clean URL, and load Drive PDFs
+    function initDriveFromUrlOrStorage() {
+      let fromUrl = false;
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const urlKey = params.get('key');
+        const urlFolder = params.get('folder');
+        if (urlKey && urlKey.trim()) {
+          state.driveApiKey = urlKey.trim();
+          fromUrl = true;
+        }
+        if (urlFolder && urlFolder.trim()) {
+          state.driveFolderId = urlFolder.trim();
+          fromUrl = true;
+        }
+        if (fromUrl) {
+          saveState();
+          // Remove sensitive ?key= from address bar after saving
+          params.delete('key');
+          params.delete('folder');
+          const cleanQs = params.toString();
+          const cleanUrl = window.location.pathname + (cleanQs ? '?' + cleanQs : '') + window.location.hash;
+          window.history.replaceState({}, '', cleanUrl);
+          showToast('URL의 API 키가 자동 저장되었습니다. 공유 폴더를 불러옵니다.');
+        }
+      } catch (e) {}
+
+      if (state.driveApiKey) {
+        fetchDriveFilesList(false);
+      }
+    }
+
     if (window.lucide) lucide.createIcons();
     renderLibrary();
+    initDriveFromUrlOrStorage();
   </script>
 </body>
 </html>
